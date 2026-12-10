@@ -8,13 +8,18 @@
 \usepackage{hyperref}
 \hypersetup{colorlinks, allcolors=blue!55!black}
 
-\title{\texttt{leansnippets}: an example}
-\author{}
-\date{Lean code from commit \leancommit\ of \href{\leanrepourl}{\texttt{seewoo5/DifferentProofs}}
-  (\leanrevdate), Lean \leanversion, Mathlib \mathlibversion}
+% The repository that \leanrepourl, \leancommit, ... describe: [source], or the one
+% chosen with \leansource.
+\newcommand\leaninfo{\href{\leanrepourl}{\texttt{\leanreponame}} at \leancommit\
+  (\leanrevdate, Lean \leanversion, Mathlib \mathlibversion)}
 
 \begin{document}
-\maketitle
+\begin{center}
+  {\LARGE \texttt{leansnippets}: an example\par}
+\end{center}
+
+\noindent The Lean code below comes from \leaninfo\ and from
+{\leansource{analysis}\leaninfo}.
 
 \section*{Displayed code}
 
@@ -51,5 +56,23 @@ as in \leandecl{InfinitudeOfPrimes_Euclid'}, or with other text, as in
 to the repository, as in \leanfile{DifferentProofs/SumOfTwoSquares/}, and Mathlib
 declarations to the Mathlib documentation, as in \mathlib{Nat.exists_prime_and_dvd}.
 Long names break at dots and underscores: \leanname{Nat.Prime.dvd_factorial}.
+
+\section*{Several repositories}
+
+Each repository besides \texttt{[source]} gets a table \texttt{[sources.\textit{name}]}
+in \texttt{lean/snippets.toml}, and a snippet with \texttt{source = "\textit{name}"} is
+read from it; \verb|--update-rev --source |\textit{name} pins the head of its default
+branch, and \verb|--repo |\textit{name}\verb|=|\textit{path} reads it from a local clone
+instead of the cached one. Here \texttt{[sources.analysis]} is the Lean companion to
+Tao's \emph{Analysis~I}, and the source line of a snippet from it names the repository.
+Proposition~2.1.8, proved as in the book:
+
+\leansnippet{analysis-six}
+
+\noindent The proof applies \leandecl[Axiom~2.4]{Nat.succ_cancel} twice. Since
+\verb|\leandecl| looks in the current repository and then in the only other one that
+has the name, this link needs no \verb|\leansource|. The other commands follow
+\verb|\leansource{analysis}| until the end of the group, as in
+{\leansource{analysis}\leanfile{Analysis/Section_2_1.lean} at commit \leancommit}.
 
 \end{document}

@@ -24,17 +24,23 @@ path to this script):
 repository's default branch), regenerates every snippet at that commit, and only
 then rewrites `rev` in `snippets.toml`. If a snippet no longer extracts (a renamed
 declaration, or an `omit` range that no longer fits), nothing is written; adjust the
-entry and run it again.
+entry and run it again. With `--source NAME` it updates `[sources.NAME]` instead of
+`[source]`.
+
+Snippets may come from several repositories: `[source]` is the main one, each
+`[sources.NAME]` table adds another, and a snippet with `source = "NAME"` is read
+from that one.
 
 Every run deletes generated files that no snippet produces any more, but only those
 carrying the generated marker. `--clean` (also with `--update-rev`) instead deletes
 every `.tex` file in `generated/` and writes all outputs afresh, once every snippet
 has extracted; a failed run deletes nothing.
 
-The Lean repository is found from `--repo`, then the `LEAN_SNIPPETS_REPO` environment
-variable, then the git checkout containing `snippets.toml` if one of its remotes is
-the configured repository (a document kept inside the Lean repository), and finally
-a clone cached in `${XDG_CACHE_HOME:-~/.cache}/leansnippets/` (cloned from the URL in
+The Lean repository is found from `--repo` (`--repo NAME=PATH` for `[sources.NAME]`),
+then, for `[source]`, the `LEAN_SNIPPETS_REPO` environment variable, then the git
+checkout containing `snippets.toml` if one of its remotes is the configured
+repository (a document kept inside the Lean repository), and finally a clone cached
+in `${XDG_CACHE_HOME:-~/.cache}/leansnippets/` (cloned from the URL in
 `snippets.toml` on first use, and fetched when the pinned commit is missing). Only
 the Python standard library (3.11 or newer) and git are required.
 
@@ -42,8 +48,8 @@ Outputs, all in `generated/` and committed with the document so that it builds
 without the Lean repository:
 
 - `<id>.tex`: one pre-highlighted snippet per `[[snippet]]` entry;
-- `source.tex`: repository URL, revision, commit date, Lean and Mathlib versions, and
-  the Mathlib commit, for `\\mathlibline`;
+- `source.tex`: for each repository, its URL, revision, commit date, Lean and
+  Mathlib versions, and the Mathlib commit, for `\\mathlibline`;
 - `declarations.tex`: declaration name -> file and line, for `\\leandecl`.
 """
 
@@ -298,15 +304,21 @@ CONTINUATIONS = ("|", "termination_by", "decreasing_by", "where", "deriving", "w
 
 def command_end(lines: list[str], starts_inside: list[bool], kw_line: int) -> int:
     """Last line of the declaration whose keyword is on `kw_line`: stop before the next
-    line at column 0 that begins a new command, then drop trailing blank lines."""
+    line at column 0 that begins a new command, then drop trailing blank lines. A `--`
+    comment at column 0 begins no command (proofs sometimes contain one), so it is
+    kept when code of the declaration follows, and dropped when it trails."""
+    def comment0(j: int) -> bool:
+        return lines[j].startswith("--") and not starts_inside[j]
+
     j = kw_line + 1
     while j < len(lines):
         s = lines[j]
-        if s and not s[0].isspace() and not starts_inside[j] and not s.startswith(CONTINUATIONS):
+        if (s and not s[0].isspace() and not starts_inside[j]
+                and not s.startswith(CONTINUATIONS) and not comment0(j)):
             break
         j += 1
     j -= 1
-    while j > kw_line and not lines[j].strip():
+    while j > kw_line and (not lines[j].strip() or comment0(j)):
         j -= 1
     return j
 
@@ -651,8 +663,7 @@ def matching_remote(repo: Path, url: str) -> str | None:
     return None
 
 
-def find_repo(arg: str | None, url: str, config_path: Path) -> Path:
-    given = arg or os.environ.get("LEAN_SNIPPETS_REPO")
+def find_repo(given: str | None, url: str, config_path: Path) -> Path:
     if given:
         repo = toplevel(Path(given).expanduser())
         if repo is None:
@@ -712,15 +723,61 @@ def remote_head(repo: Path, url: str, branch: str | None) -> tuple[str, str]:
     return branch, commit
 
 
-REV_LINE = re.compile(r'^(rev\s*=\s*")[^"\n]*(")', re.M)
+REV_LINE = re.compile(r'^(\s*rev\s*=\s*")[^"\n]*(")')
+TABLE_LINE = re.compile(r"^\s*\[\[?\s*([^\[\]]+?)\s*\]\]?\s*(?:#.*)?$")
 
 
-def set_rev(config_text: str, rev: str) -> str:
-    """Replace the SHA in the `rev = "..."` line, keeping the rest of the file and its comments."""
-    text, n = REV_LINE.subn(lambda m: m.group(1) + rev + m.group(2), config_text)
-    if n != 1:
-        raise SystemExit('expected exactly one `rev = "..."` line in the config')
+def set_rev(config_text: str, rev: str, table: str = "source") -> str:
+    """Replace the SHA in the `rev = "..."` line of the TOML table `table`, keeping the
+    rest of the file and its comments."""
+    lines = config_text.splitlines(keepends=True)
+    current, hits = "", []
+    for i, line in enumerate(lines):
+        if m := TABLE_LINE.match(line):
+            current = re.sub(r"\s*\.\s*", ".", m.group(1))
+        elif current == table and REV_LINE.match(line):
+            hits.append(i)
+    if len(hits) != 1:
+        raise SystemExit(f'expected exactly one `rev = "..."` line in [{table}] of the config')
+    lines[hits[0]] = REV_LINE.sub(lambda m: m.group(1) + rev + m.group(2), lines[hits[0]])
+    text = "".join(lines)
+    # The edit must change that rev and nothing else.
+    expected = tomllib.loads(config_text)
+    target = expected
+    for key in table.split("."):
+        target = target[key]
+    target["rev"] = rev
+    if tomllib.loads(text) != expected:
+        raise SystemExit(f"cannot update the rev of [{table}] in place; set it by hand")
     return text
+
+
+SOURCE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+SOURCE_KEYS = {"repository", "rev", "project_dir", "roots"}
+
+
+def source_tables(config: dict) -> dict[str, dict]:
+    """The repositories by name: "" for [source], NAME for each [sources.NAME]."""
+    tables = {"": config.get("source")}
+    others = config.get("sources", {})
+    if not isinstance(others, dict):
+        raise SystemExit("`sources` must hold tables [sources.NAME]")
+    for name, table in others.items():
+        if not SOURCE_NAME.fullmatch(name):
+            raise SystemExit(f"invalid source name {name!r}: letters, digits and hyphens, "
+                             "starting with a letter")
+        tables[name] = table
+    for name, table in tables.items():
+        if not (isinstance(table, dict) and isinstance(table.get("repository"), str)
+                and isinstance(table.get("rev"), str)):
+            raise SystemExit(f'{source_label(name)} needs `repository = "..."` and `rev = "..."`')
+        if unknown := sorted(set(table) - SOURCE_KEYS):
+            raise SystemExit(f"unknown key(s) in {source_label(name)}: {', '.join(unknown)}")
+    return tables
+
+
+def source_label(name: str) -> str:
+    return f"[sources.{name}]" if name else "[source]"
 
 
 # --------------------------------------------------------------------------
@@ -728,55 +785,65 @@ def set_rev(config_text: str, rev: str) -> str:
 # --------------------------------------------------------------------------
 
 
-def build(repo: Path, config: dict, pushed: bool = False) -> tuple[dict[str, str], list[str]]:
-    """Generated files by name, and one line per snippet for the report; SystemExit
-    listing every broken entry if any snippet fails."""
-    source = config["source"]
-    url, rev = web_url(source["repository"]), source["rev"]
+@dataclass
+class Source:
+    """One repository at its pinned commit."""
+    name: str  # "" for [source], NAME for [sources.NAME]
+    repo: Path
+    url: str  # web address
+    rev: str
+    files: set[str]
+
+    def show(self, path: str) -> str:
+        return git(self.repo, "show", f"{self.rev}:{path}")
+
+
+def ls_files(repo: Path, rev: str, *paths: str) -> list[str]:
+    # -z: paths unquoted, even with non-ASCII characters
+    return [f for f in git(repo, "ls-tree", "-r", "-z", "--name-only", rev, "--", *paths)
+            .split("\0") if f]
+
+
+def load_source(name: str, table: dict, repo: Path, roots, pushed: bool) -> tuple[Source, str, list[str]]:
+    """The repository of [source] or [sources.NAME] at its pinned commit, its
+    \\LeanSourceInfo line for source.tex, and its lines of declarations.tex."""
+    label = source_label(name)
+    url, rev = web_url(table["repository"]), table["rev"]
     if not re.fullmatch(r"[0-9a-f]{40}", rev):
-        raise SystemExit("`source.rev` must be a full 40-character commit SHA; "
-                         "--update-rev pins the head of the default branch")
-    ensure_commit(repo, rev, source["repository"], pushed)
-    header = f"{MARKER} from {url} at {rev}; do not edit.\n"
+        update = "--update-rev" + (f" --source {name}" if name else "")
+        raise SystemExit(f"`rev` in {label} must be a full 40-character commit SHA; "
+                         f"{update} pins the head of the default branch")
+    ensure_commit(repo, rev, table["repository"], pushed)
+    src = Source(name, repo, url, rev, set(ls_files(repo, rev)))
+    where = f" in {label}" if name else ""
 
-    def show(path: str) -> str:
-        return git(repo, "show", f"{rev}:{path}")
-
-    def ls_files(*paths: str) -> list[str]:
-        # -z: paths unquoted, even with non-ASCII characters
-        return [f for f in git(repo, "ls-tree", "-r", "-z", "--name-only", rev, "--", *paths)
-                .split("\0") if f]
-
-    outputs: dict[str, str] = {}
-    all_files = set(ls_files())
-
-    # The Lean project: `source.project_dir`, or else the directory of the only
-    # lean-toolchain, which is normally at the root of the repository.
-    project = source.get("project_dir")
+    # The Lean project: `project_dir`, or else the directory of the only lean-toolchain,
+    # which is normally at the root of the repository.
+    project = table.get("project_dir")
     if project is None:
-        toolchains = sorted(f for f in all_files if f.rsplit("/", 1)[-1] == "lean-toolchain")
+        toolchains = sorted(f for f in src.files if f.rsplit("/", 1)[-1] == "lean-toolchain")
         project = toolchains[0].removesuffix("lean-toolchain") if len(toolchains) == 1 else ""
         if len(toolchains) > 1 and "lean-toolchain" not in toolchains:
             print("warning: several lean-toolchain files (" + ", ".join(toolchains) + "); "
-                  "set `project_dir` in [source]", file=sys.stderr)
+                  f"set `project_dir` in {label}", file=sys.stderr)
     if not isinstance(project, str):
-        raise SystemExit("`project_dir` in [source] must be a path")
+        raise SystemExit(f"`project_dir` in {label} must be a path")
     project = project.strip("/")
     prefix = project + "/" if project else ""
 
     # Repository metadata.
     lean_version = mathlib_version = "unknown"
     mathlib_rev = "master"
-    if prefix + "lean-toolchain" in all_files:
-        lean_version = show(prefix + "lean-toolchain").strip().split(":")[-1]
+    if prefix + "lean-toolchain" in src.files:
+        lean_version = src.show(prefix + "lean-toolchain").strip().split(":")[-1]
     else:
-        print(f"warning: no {prefix}lean-toolchain at {rev[:7]}; \\leanversion is `unknown`",
+        print(f"warning: no {prefix}lean-toolchain{where} at {rev[:7]}; \\leanversion is `unknown`",
               file=sys.stderr)
-    if prefix + "lake-manifest.json" in all_files:
+    if prefix + "lake-manifest.json" in src.files:
         try:
-            packages = json.loads(show(prefix + "lake-manifest.json")).get("packages", [])
+            packages = json.loads(src.show(prefix + "lake-manifest.json")).get("packages", [])
         except json.JSONDecodeError as e:
-            raise SystemExit(f"{prefix}lake-manifest.json at {rev[:7]}: {e}")
+            raise SystemExit(f"{prefix}lake-manifest.json{where} at {rev[:7]}: {e}")
         mathlib = next((p for p in packages if p.get("name") == "mathlib"), None)
         if mathlib and mathlib.get("rev"):
             # A release tag such as v4.20.0, or else the commit: a branch name says little.
@@ -784,20 +851,21 @@ def build(repo: Path, config: dict, pushed: bool = False) -> tuple[dict[str, str
             mathlib_version = tag if re.match(r"v\d", tag) else mathlib["rev"][:7]
             mathlib_rev = mathlib["rev"]
     date = git(repo, "show", "-s", "--format=%cs", rev).strip()
-    outputs["source.tex"] = header + (
-        "% \\LeanSourceInfo{repository}{commit}{short commit}{commit date}{Lean}{Mathlib}"
-        "{Mathlib commit}\n"
-        f"\\LeanSourceInfo{{{url}}}{{{rev}}}{{{rev[:7]}}}{{{date}}}"
-        f"{{{lean_version}}}{{{mathlib_version}}}{{{mathlib_rev}}}\n")
+    opt = f"[{name}]" if name else ""
+    info = (f"\\LeanSourceInfo{opt}{{{url}}}{{{rev}}}{{{rev[:7]}}}{{{date}}}"
+            f"{{{lean_version}}}{{{mathlib_version}}}{{{mathlib_rev}}}\n")
 
     # Declaration index for \leandecl.
     # Without `roots`, every .lean file of the project is indexed.
-    roots = config.get("declarations", {}).get("roots", [project] if project else [])
-    files = [f for f in ls_files(*roots) if f.endswith(".lean")
+    if roots is None:
+        roots = [project] if project else []
+    if not (isinstance(roots, list) and all(isinstance(r, str) for r in roots)):
+        raise SystemExit(f"`roots` for {label} must be a list of paths")
+    files = [f for f in ls_files(repo, rev, *roots) if f.endswith(".lean")
              and "/.lake/" not in "/" + f and not TEX_UNSAFE_PATH.search(f)]
     by_name: dict[str, list[Decl]] = {}
     for f in files:
-        for d in scan_declarations(f, show(f)):
+        for d in scan_declarations(f, src.show(f)):
             by_name.setdefault(d.name, []).append(d)
     entries: dict[str, Decl] = {n: ds[0] for n, ds in by_name.items()
                                 if len(ds) == 1 and not re.search(r"[\\{}%#$&^~«»]", n)}
@@ -807,23 +875,61 @@ def build(repo: Path, config: dict, pushed: bool = False) -> tuple[dict[str, str
         for s in range(1, len(parts)):
             suffixes.setdefault(".".join(parts[s:]), set()).add(full)
     aliases = {s: next(iter(fs)) for s, fs in suffixes.items() if len(fs) == 1 and s not in by_name}
-    lines = [header, "% \\LeanDeclaration{name}{file}{line}; short names are listed when unambiguous.\n"]
-    for name in sorted(entries):
-        d = entries[name]
-        lines.append(f"\\LeanDeclaration{{{name}}}{{{d.file}}}{{{d.header + 1}}}\n")
+    lines = []
+    for decl in sorted(entries):
+        d = entries[decl]
+        lines.append(f"\\LeanDeclaration{opt}{{{decl}}}{{{d.file}}}{{{d.header + 1}}}\n")
     for alias in sorted(aliases):
         d = entries[aliases[alias]]
-        lines.append(f"\\LeanDeclaration{{{alias}}}{{{d.file}}}{{{d.header + 1}}}\n")
-    for name in sorted(n for n, ds in by_name.items() if len(ds) > 1):
-        lines.append(f"% ambiguous, not indexed: {name}\n")
-    outputs["declarations.tex"] = "".join(lines)
+        lines.append(f"\\LeanDeclaration{opt}{{{alias}}}{{{d.file}}}{{{d.header + 1}}}\n")
+    for decl in sorted(n for n, ds in by_name.items() if len(ds) > 1):
+        lines.append(f"% ambiguous{where}, not indexed: {decl}\n")
+    return src, info, lines
+
+
+def build(config: dict, repos: dict[str, Path], pushed: frozenset[str] = frozenset()
+          ) -> tuple[dict[str, str], list[str]]:
+    """Generated files by name, and one line per snippet for the report; SystemExit
+    listing every broken entry if any snippet fails."""
+    sources: dict[str, Source] = {}
+    infos, declarations = [], []
+    tables = source_tables(config)
+    declarations_table = config.get("declarations", {})
+    if not isinstance(declarations_table, dict) or set(declarations_table) - {"roots"}:
+        raise SystemExit("[declarations] takes `roots` only")
+    for name, table in tables.items():
+        roots = table.get("roots")
+        # [source] may also take its roots from [declarations].
+        if not name and "roots" in declarations_table:
+            if roots is not None:
+                raise SystemExit("give `roots` in [source] or in [declarations], not both")
+            roots = declarations_table["roots"]
+        sources[name], info, lines = load_source(name, table, repos[name], roots, name in pushed)
+        infos.append(info)
+        declarations += lines
+
+    def header(src: Source) -> str:
+        return f"{MARKER} from {src.url} at {src.rev}; do not edit.\n"
+
+    if len(sources) == 1:
+        common, opt = header(sources[""]), ""
+    else:
+        common, opt = f"{MARKER} from {len(sources)} repositories; do not edit.\n", "[source]"
+    outputs: dict[str, str] = {
+        "source.tex": common
+        + f"% \\LeanSourceInfo{opt}{{repository}}{{commit}}{{short commit}}{{commit date}}"
+          "{Lean}{Mathlib}{Mathlib commit}\n" + "".join(infos),
+        "declarations.tex": common
+        + f"% \\LeanDeclaration{opt}{{name}}{{file}}{{line}}; short names are listed when "
+          "unambiguous.\n" + "".join(declarations),
+    }
 
     # Snippets.
     seen: set[str] = set()
     errors, report = [], []
     # `[defaults]` sets display options for every snippet; a snippet's own keys win.
     defaults = config.get("defaults", {})
-    if set(defaults) & {"id", "file", "decl", "lines", "omit"}:
+    if set(defaults) & {"id", "file", "decl", "lines", "omit", "source"}:
         raise SystemExit("`defaults` may set display options only (proof, docstring, "
                          "field_docstrings, hide_attributes)")
     for spec in config.get("snippet", []):
@@ -837,25 +943,31 @@ def build(repo: Path, config: dict, pushed: bool = False) -> tuple[dict[str, str
             continue
         seen.add(sid)
         try:
+            name = spec.get("source", "")
+            src = sources.get(name) if isinstance(name, str) else None
+            if src is None:
+                raise SnippetError(f"no [sources.{name}] for `source = {name!r}`")
             file = spec.get("file")
             if not isinstance(file, str) or not file:
                 raise SnippetError("give the `file` that holds the snippet")
             if TEX_UNSAFE_PATH.search(file):
                 raise SnippetError(f"{file}: a path with \\ {{ }} % or # cannot be typeset")
-            if file not in all_files:
-                raise SnippetError(f"{file} does not exist at {rev[:7]}")
-            src = show(file)
-            body, first, last = render_snippet(spec, src.split("\n"), scan_declarations(file, src))
+            if file not in src.files:
+                raise SnippetError(f"{file} does not exist at {src.rev[:7]}"
+                                   + (f" in {source_label(src.name)}" if src.name else ""))
+            text = src.show(file)
+            body, first, last = render_snippet(spec, text.split("\n"), scan_declarations(file, text))
         except SnippetError as e:
             errors.append(f"snippet {sid!r}: {e}")
             continue
+        opt = f"[{src.name}]" if src.name else ""
         outputs[f"{sid}.tex"] = (
-            header
-            + f"% {url}/blob/{rev}/{spec['file']}#L{first}-L{last}\n"
-            + f"\\LeanSnippetSource{{{spec['file']}}}{{{first}}}{{{last}}}\n"
+            header(src)
+            + f"% {src.url}/blob/{src.rev}/{file}#L{first}-L{last}\n"
+            + f"\\LeanSnippetSource{opt}{{{file}}}{{{first}}}{{{last}}}\n"
             + "\\begin{LeanVerbatim}\n" + body + "\n\\end{LeanVerbatim}\n"
             + "\\LeanSnippetEnd\n")
-        report.append(f"{sid}: {spec['file']}:{first}-{last}")
+        report.append(f"{sid}: {f'[{src.name}] ' if src.name else ''}{file}:{first}-{last}")
     if errors:
         raise SystemExit("\n".join(f"error: {e}" for e in errors))
     return outputs, report
@@ -883,14 +995,17 @@ def main() -> None:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                         help="snippets.toml of the document (default: lean/snippets.toml); "
                              "outputs go to generated/ next to it")
-    parser.add_argument("--repo", help="local clone of the Lean repository (default: "
-                                       "$LEAN_SNIPPETS_REPO, the checkout holding the config, "
-                                       "or a cached clone)")
+    parser.add_argument("--repo", action="append", default=[], metavar="[NAME=]PATH",
+                        help="local clone of the repository of [source], or with NAME= of "
+                             "[sources.NAME]; repeatable (default: $LEAN_SNIPPETS_REPO for "
+                             "[source], the checkout holding the config, or a cached clone)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="fail if generated files are out of date")
     mode.add_argument("--update-rev", nargs="?", const="", metavar="BRANCH",
                       help="pin the commit at the head of BRANCH (default: the default branch) "
                            "and regenerate; snippets.toml changes only if every snippet extracts")
+    parser.add_argument("--source", metavar="NAME", default="",
+                        help="with --update-rev: update the rev of [sources.NAME] instead of [source]")
     parser.add_argument("--clean", action="store_true",
                         help="replace every .tex file in generated/ by a fresh one, deleting "
                              "files that no snippet produces; nothing is deleted if extraction fails")
@@ -898,6 +1013,8 @@ def main() -> None:
     if args.clean and args.check:
         parser.error("--clean cannot be combined with --check")
     update = args.update_rev is not None
+    if args.source and not update:
+        parser.error("--source applies to --update-rev")
 
     config_path, out_dir = args.config, args.config.parent / "generated"
     if not config_path.is_file():
@@ -907,26 +1024,36 @@ def main() -> None:
         config = tomllib.loads(config_text)
     except tomllib.TOMLDecodeError as e:
         raise SystemExit(f"{config_path}: {e}")
-    source = config.get("source")
-    if not (isinstance(source, dict) and isinstance(source.get("repository"), str)
-            and isinstance(source.get("rev"), str)):
-        raise SystemExit(f'{config_path} needs [source] with `repository = "..."` and `rev = "..."`')
-    url = source["repository"]
-    repo = find_repo(args.repo, url, config_path)
+    tables = source_tables(config)
+    if args.source not in tables:
+        raise SystemExit(f"--source {args.source}: no [sources.{args.source}] in {config_path}")
+    # --repo PATH is the clone of [source]; --repo NAME=PATH that of [sources.NAME].
+    given = {"": os.environ.get("LEAN_SNIPPETS_REPO")}
+    for value in args.repo:
+        name, sep, path = value.partition("=")
+        if sep and name in tables:
+            given[name] = path
+        else:
+            given[""] = value
+    repos = {name: find_repo(given.get(name), table["repository"], config_path)
+             for name, table in tables.items()}
 
     new_config_text = None
     if update:
-        old = source["rev"]
-        branch, new = remote_head(repo, url, args.update_rev or None)
-        new_config_text = set_rev(config_text, new)
+        name, table = args.source, tables[args.source]
+        old = table["rev"]
+        branch, new = remote_head(repos[name], table["repository"], args.update_rev or None)
+        new_config_text = set_rev(config_text, new, f"sources.{name}" if name else "source")
+        which = f"rev of {source_label(name)}" if name else "rev"
         if new == old:
-            print(f"{branch} is still at {new[:7]}; rev unchanged")
+            print(f"{branch} is still at {new[:7]}; {which} unchanged")
         else:
-            print(f"rev: {old[:7] or '(none)'} -> {new[:7]} (head of {branch} at {web_url(url)})")
-            report_commits(repo, old, new)
-        source["rev"] = new
+            print(f"{which}: {old[:7] or '(none)'} -> {new[:7]} "
+                  f"(head of {branch} at {web_url(table['repository'])})")
+            report_commits(repos[name], old, new)
+        table["rev"] = new
     try:
-        outputs, report = build(repo, config, pushed=update)
+        outputs, report = build(config, repos, frozenset({args.source}) if update else frozenset())
     except SystemExit as e:
         if update and new != old:
             raise SystemExit(f"{e.code}\nrev NOT updated: {config_path} still pins "

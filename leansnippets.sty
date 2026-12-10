@@ -23,9 +23,13 @@
 %   \mathlibline[text]{path}{line}
 %                             line of a Mathlib file at the commit the Lean repository uses
 %   \leanfile[text]{path}     file or directory of the repository, linked
-%   \leanrepourl \leanrev \leanrevshort \leanrevdate \leanversion \mathlibversion
+%   \leanrepourl \leanreponame (owner/repo) \leanrev \leanrevshort \leanrevdate
+%   \leanversion \mathlibversion
 %   \mathlibrev               Mathlib commit used by the pinned commit (lake-manifest.json)
 %   \leancommit               short commit hash linked to the repository tree
+%   \leansource{name}         use [sources.name] of snippets.toml, until the end of
+%                             the current group, for the commands above;
+%                             \leansource{} returns to [source]
 % Settings
 %   \leansnippetdir           directory of generated files (lean/generated/);
 %                             redefine it in the preamble
@@ -35,6 +39,7 @@
 %   token commands below can be redefined after loading the package.
 %   \LeanFileURL, \LeanLinesURL, \LeanLineURL, \LeanCommitURL: links into the repository, in
 %   GitHub's form; redefine them for another host (see below).
+%   \LeanRepoFormat{owner/repo}: how source lines name a repository other than [source]
 \NeedsTeXFormat{LaTeX2e}
 \ProvidesPackage{leansnippets}[2026/12/10 v0.1.0 Lean snippets from a pinned commit of a Lean repository]
 
@@ -100,19 +105,26 @@
   bgcolor=LeanBackground,
   bgcolorpadding=0.6em}
 
-% The path is kept as a string, so that characters such as `_` print as themselves.
-\def\Lean@file{}\def\Lean@first{}\def\Lean@last{}
-\newcommand\LeanSnippetSource[3]{%
-  \xdef\Lean@file{\detokenize{#1}}\gdef\Lean@first{#2}\gdef\Lean@last{#3}}
+% \LeanSnippetSource[source]{path}{first line}{last line}; the source is empty for
+% [source] and NAME for [sources.NAME]. The path is kept as a string, so that
+% characters such as `_` print as themselves.
+\def\Lean@file{}\def\Lean@first{}\def\Lean@last{}\def\Lean@snippetsource{}
+\newcommand\LeanSnippetSource[4][]{%
+  \xdef\Lean@snippetsource{\detokenize{#1}}%
+  \xdef\Lean@file{\detokenize{#2}}\gdef\Lean@first{#3}\gdef\Lean@last{#4}}
 
-% The source line: "path, lines a–b", linked to those lines at the pinned commit.
+% The source line: "path, lines a–b", linked to those lines at the pinned commit, and
+% for code from [sources.NAME] preceded by "owner/repo: ", linked to the commit.
 \newcommand\LeanSourceFormat[3]{%
   #1, \ifnum#2=#3\relax line~#2\else lines~#2–#3\fi}
+\newcommand\LeanRepoFormat[1]{#1:\space}
 \newcommand\LeanSourceSep{0.3em}
 \newcommand\LeanSnippetEnd{%
   \ifLeanShowSource
     \par\nobreak\nointerlineskip\vskip\LeanSourceSep\relax
-    \hbox to\linewidth{\hfil\footnotesize
+    \hbox to\linewidth{\hfil\footnotesize\color{LeanSourceColor}\ttfamily
+      \Lean@usesource{\Lean@snippetsource}%
+      \ifx\Lean@snippetsource\@empty\else\Lean@repolabel\fi
       \Lean@href{\LeanLinesURL{\Lean@file}{\Lean@first}{\Lean@last}}%
         {\color{LeanSourceColor}\ttfamily
          \LeanSourceFormat{\Lean@file}{\Lean@first}{\Lean@last}}}%
@@ -135,7 +147,8 @@
 % into one environment, so the code lines of each snippet (between \begin{LeanVerbatim}
 % and \end{LeanVerbatim} of its generated file) are copied into \jobname.lsn, with a
 % blank line between snippets, and that file is typeset with \LeanVerbatimInput.
-% The source line groups the parts' line ranges by file, each range linked.
+% The source line groups the parts' line ranges by file, each range linked, and names
+% the repository wherever it changes if a part comes from [sources.NAME].
 \ExplSyntaxOn
 \clist_new:N \l__leansnippets_ids_clist
 \seq_new:N \l__leansnippets_missing_seq
@@ -144,6 +157,8 @@
 \seq_new:N \l__leansnippets_match_seq
 \str_new:N \l__leansnippets_line_str
 \tl_new:N \l__leansnippets_prevfile_tl
+\tl_new:N \l__leansnippets_prevsource_tl
+\bool_new:N \l__leansnippets_named_bool
 \bool_new:N \l__leansnippets_body_bool
 \bool_new:N \l__leansnippets_first_bool
 \ior_new:N \g__leansnippets_ior
@@ -154,7 +169,7 @@
   { \c_backslash_str end \c_left_brace_str LeanVerbatim \c_right_brace_str }
 \str_const:Ne \c__leansnippets_merged_str { \c_sys_jobname_str .lsn }
 \regex_const:Nn \c__leansnippets_source_regex
-  { \A \\LeanSnippetSource \{ ([^\}]*) \} \{ (\d+) \} \{ (\d+) \} }
+  { \A \\LeanSnippetSource (?: \[ ([^\]]*) \] )? \{ ([^\}]*) \} \{ (\d+) \} \{ (\d+) \} }
 
 \NewDocumentCommand \leansnippet { m }
   {
@@ -177,6 +192,7 @@
       {
         \seq_clear:N \l__leansnippets_sources_seq
         \seq_clear:N \l__leansnippets_files_seq
+        \bool_set_false:N \l__leansnippets_named_bool
         \iow_open:Nn \g__leansnippets_iow { \c__leansnippets_merged_str }
         \bool_set_true:N \l__leansnippets_first_bool
         \clist_map_inline:Nn \l__leansnippets_ids_clist
@@ -230,21 +246,29 @@
             \regex_extract_once:NnNT \c__leansnippets_source_regex {##1}
               \l__leansnippets_match_seq
               {
+                % Items: source, path, first line, last line; files: source:path.
                 \seq_put_right:Ne \l__leansnippets_files_seq
-                  { \seq_item:Nn \l__leansnippets_match_seq { 2 } }
+                  {
+                    \seq_item:Nn \l__leansnippets_match_seq { 2 } :
+                    \seq_item:Nn \l__leansnippets_match_seq { 3 }
+                  }
                 \seq_put_right:Ne \l__leansnippets_sources_seq
                   {
                     { \seq_item:Nn \l__leansnippets_match_seq { 2 } }
                     { \seq_item:Nn \l__leansnippets_match_seq { 3 } }
                     { \seq_item:Nn \l__leansnippets_match_seq { 4 } }
+                    { \seq_item:Nn \l__leansnippets_match_seq { 5 } }
                   }
+                \tl_if_empty:eF { \seq_item:Nn \l__leansnippets_match_seq { 2 } }
+                  { \bool_set_true:N \l__leansnippets_named_bool }
               }
           }
       }
     \ior_close:N \g__leansnippets_ior
   }
 
-% "path, lines a–b, c–d; other path, line e", ranges linked to their lines.
+% "path, lines a–b, c–d; other path, line e", ranges linked to their lines; with
+% "owner/repo: " where the repository changes, if a part is from [sources.NAME].
 \cs_new_protected:Npn \__leansnippets_sources_line:
   {
     \par \nobreak \nointerlineskip \vskip \LeanSourceSep \relax
@@ -254,32 +278,51 @@
       \tl_clear:N \l__leansnippets_prevfile_tl
       \int_step_inline:nn { \seq_count:N \l__leansnippets_sources_seq }
         {
-          \exp_last_unbraced:Ne \__leansnippets_source_item:nnnn
+          \exp_last_unbraced:Ne \__leansnippets_source_item:nnnnn
             { {##1} \seq_item:Nn \l__leansnippets_sources_seq {##1} }
         }
       \par
     \group_end:
   }
-\cs_new_protected:Npn \__leansnippets_source_item:nnnn #1#2#3#4
+% #1 part number, #2 source, #3 path, #4 first line, #5 last line.
+\cs_new_protected:Npn \__leansnippets_source_item:nnnnn #1#2#3#4#5
   {
-    \tl_if_eq:NnTF \l__leansnippets_prevfile_tl {#2}
+    \__leansnippets_use_source:n {#2}
+    \tl_if_eq:NnTF \l__leansnippets_prevfile_tl { #2 : #3 }
       { ,~ }
       {
         \int_compare:nNnT {#1} > { 1 } { ;~ }
-        \Lean@href { \LeanFileURL {#2} }
-          { \color { LeanSourceColor } \__leansnippets_name:n {#2} }
+        \bool_if:NT \l__leansnippets_named_bool
+          {
+            \int_compare:nNnTF {#1} = { 1 }
+              { \__leansnippets_repo_label: }
+              {
+                \tl_if_eq:NnF \l__leansnippets_prevsource_tl {#2}
+                  { \__leansnippets_repo_label: }
+              }
+          }
+        \tl_set:Nn \l__leansnippets_prevsource_tl {#2}
+        \Lean@href { \LeanFileURL {#3} }
+          { \color { LeanSourceColor } \__leansnippets_name:n {#3} }
         ,~
         % "lines" when this file has several ranges here, or this range several lines.
         \bool_lazy_or:nnTF
-          { \str_if_eq_p:ee { \seq_item:Nn \l__leansnippets_files_seq { #1 + 1 } } {#2} }
-          { ! \int_compare_p:nNn {#3} = {#4} }
+          { \str_if_eq_p:ee { \seq_item:Nn \l__leansnippets_files_seq { #1 + 1 } } { #2 : #3 } }
+          { ! \int_compare_p:nNn {#4} = {#5} }
           { lines } { line }
         \nobreakspace
-        \tl_set:Nn \l__leansnippets_prevfile_tl {#2}
+        \tl_set:Nn \l__leansnippets_prevfile_tl { #2 : #3 }
       }
-    \Lean@href { \LeanLinesURL {#2} {#3} {#4} }
-      { \color { LeanSourceColor } \int_compare:nNnTF {#3} = {#4} {#3} { #3–#4 } }
+    \Lean@href { \LeanLinesURL {#3} {#4} {#5} }
+      { \color { LeanSourceColor } \int_compare:nNnTF {#4} = {#5} {#4} { #4–#5 } }
   }
+% "owner/repo: " of the current source, linked to the pinned commit.
+\cs_new_protected:Npn \__leansnippets_repo_label:
+  {
+    \LeanRepoFormat
+      { \Lean@href { \LeanCommitURL } { \color { LeanSourceColor } \leanreponame } }
+  }
+\cs_new_eq:NN \Lean@repolabel \__leansnippets_repo_label:
 \ExplSyntaxOff
 
 % --- Inline code and links ----------------------------------------------------
@@ -306,27 +349,59 @@
   }
 \NewDocumentCommand \leanname { m } { \__leansnippets_name:n {#1} }
 
-% \LeanDeclaration{name}{file}{line}, written to declarations.tex by the extractor.
-\NewDocumentCommand \LeanDeclaration { m m m }
-  { \tl_gset:cn { g__leansnippets_decl_ \tl_to_str:n {#1} _tl } { {#2} {#3} } }
+% \LeanDeclaration[source]{name}{file}{line}, written to declarations.tex by the
+% extractor; the source is empty for [source]. Source names have no `:`, so the key
+% "source:name" is unique.
+\NewDocumentCommand \LeanDeclaration { O{} m m m }
+  {
+    \tl_gset:cn { g__leansnippets_decl_ \tl_to_str:n {#1} : \tl_to_str:n {#2} _tl }
+      { {#3} {#4} }
+  }
 \cs_new_protected:Npn \__leansnippets_decl_href:nnn #1 #2 #3
   { \Lean@href { \LeanLineURL {#1} {#2} } {#3} }
-\cs_generate_variant:Nn \__leansnippets_decl_href:nnn { e }
+% A declaration of the current source, or else of the only other source that has it.
+\str_new:N \l__leansnippets_decl_str
+\seq_new:N \l__leansnippets_where_seq
+\seq_new:N \l__leansnippets_found_seq
 \NewDocumentCommand \leandecl { o m }
   {
-    \tl_if_exist:cTF { g__leansnippets_decl_ \tl_to_str:n {#2} _tl }
+    \str_set:Nn \l__leansnippets_decl_str {#2}
+    \seq_clear:N \l__leansnippets_found_seq
+    \tl_if_exist:cTF
+      { g__leansnippets_decl_ \l__leansnippets_source_str : \l__leansnippets_decl_str _tl }
+      { \seq_put_right:NV \l__leansnippets_found_seq \l__leansnippets_source_str }
       {
-        \exp_last_unbraced:Nv \__leansnippets_decl_href:nnn
-          { g__leansnippets_decl_ \tl_to_str:n {#2} _tl }
-          { \IfValueTF {#1} {#1} { \__leansnippets_name:n {#2} } }
+        \seq_map_inline:Nn \g__leansnippets_sources_seq
+          {
+            \tl_if_exist:cT { g__leansnippets_decl_ ##1 : \l__leansnippets_decl_str _tl }
+              { \seq_put_right:Nn \l__leansnippets_found_seq {##1} }
+          }
+      }
+    \int_compare:nNnTF { \seq_count:N \l__leansnippets_found_seq } = { 1 }
+      {
+        \group_begin:
+          \__leansnippets_use_source:e { \seq_item:Nn \l__leansnippets_found_seq { 1 } }
+          \exp_last_unbraced:Nv \__leansnippets_decl_href:nnn
+            { g__leansnippets_decl_ \l__leansnippets_source_str : \l__leansnippets_decl_str _tl }
+            { \IfValueTF {#1} {#1} { \__leansnippets_name:n {#2} } }
+        \group_end:
       }
       {
-        \msg_warning:nnn { leansnippets } { unknown-decl } {#2}
+        \seq_if_empty:NTF \l__leansnippets_found_seq
+          { \msg_warning:nnn { leansnippets } { unknown-decl } {#2} }
+          {
+            \seq_set_map_e:NNn \l__leansnippets_where_seq \l__leansnippets_found_seq
+              { \tl_if_empty:nTF {##1} { [source] } { [sources.##1] } }
+            \msg_warning:nnne { leansnippets } { ambiguous-decl } {#2}
+              { \seq_use:Nn \l__leansnippets_where_seq { ,~ } }
+          }
         \IfValueTF {#1} {#1} { \__leansnippets_name:n {#2} } \textbf{?}
       }
   }
 \msg_new:nnn { leansnippets } { unknown-decl }
   { Lean~declaration~`#1'~is~not~in~\leansnippetdir declarations.tex. }
+\msg_new:nnn { leansnippets } { ambiguous-decl }
+  { Lean~declaration~`#1'~is~in~several~sources~(#2);~choose~one~with~\iow_char:N\\leansource. }
 
 % Names such as `normalizedDerivOfComplex_E₂` are percent-encoded (UTF-8) in the URL.
 \str_new:N \l__leansnippets_url_str
@@ -352,21 +427,70 @@
 \ExplSyntaxOff
 
 % --- Repository information -----------------------------------------------------
-% \LeanSourceInfo{repository}{commit}{short commit}{commit date}{Lean}{Mathlib}{Mathlib commit},
-% written to source.tex by the extractor.
+% \LeanSourceInfo[source]{repository}{commit}{short commit}{commit date}{Lean}{Mathlib}
+% {Mathlib commit}, written to source.tex by the extractor, one per repository; the
+% source is empty for [source] and NAME for [sources.NAME]. The commands below
+% describe the current source: [source], or the one chosen with \leansource.
 \newcommand\leanrepourl{??}
+\newcommand\leanreponame{??}
 \newcommand\leanrev{??}
 \newcommand\leanrevshort{??}
 \newcommand\leanrevdate{??}
 \newcommand\leanversion{??}
 \newcommand\mathlibversion{??}
 \newcommand\mathlibrev{master}
-\newcommand\LeanSourceInfo[7]{%
-  \renewcommand\leanrepourl{#1}\renewcommand\leanrev{#2}%
-  \renewcommand\leanrevshort{#3}\renewcommand\leanrevdate{#4}%
-  \renewcommand\leanversion{#5}\renewcommand\mathlibversion{#6}%
-  \renewcommand\mathlibrev{#7}}
 \newcommand\leancommit{\Lean@href{\LeanCommitURL}{\texttt{\leanrevshort}}}
+
+\ExplSyntaxOn
+\seq_new:N \g__leansnippets_sources_seq
+\str_new:N \l__leansnippets_source_str
+\str_new:N \l__leansnippets_reponame_str
+\NewDocumentCommand \LeanSourceInfo { O{} m m m m m m m }
+  {
+    % owner/repo: the URL's path.
+    \str_set:Nn \l__leansnippets_reponame_str {#2}
+    \regex_replace_once:nnN { \A [^/]* // [^/]* / } { } \l__leansnippets_reponame_str
+    \seq_if_in:NnF \g__leansnippets_sources_seq {#1}
+      { \seq_gput_right:Nn \g__leansnippets_sources_seq {#1} }
+    \tl_gset:ce { g__leansnippets_source_ \tl_to_str:n {#1} _tl }
+      {
+        { \tl_to_str:n {#2} } { \l__leansnippets_reponame_str } { \tl_to_str:n {#3} }
+        { \tl_to_str:n {#4} } { \tl_to_str:n {#5} } { \tl_to_str:n {#6} }
+        { \tl_to_str:n {#7} } { \tl_to_str:n {#8} }
+      }
+    \tl_if_empty:nT {#1} { \__leansnippets_use_source:n { } }
+  }
+% Switch to a source, until the end of the current group.
+\cs_new_protected:Npn \__leansnippets_use_source:n #1
+  {
+    \tl_if_exist:cTF { g__leansnippets_source_ \tl_to_str:n {#1} _tl }
+      {
+        \str_set:Nn \l__leansnippets_source_str {#1}
+        \exp_last_unbraced:Nv \__leansnippets_set_source:nnnnnnnn
+          { g__leansnippets_source_ \tl_to_str:n {#1} _tl }
+      }
+      {
+        \tl_if_empty:nF {#1}
+          { \msg_warning:nnn { leansnippets } { unknown-source } {#1} }
+      }
+  }
+\cs_new_protected:Npn \__leansnippets_set_source:nnnnnnnn #1#2#3#4#5#6#7#8
+  {
+    \cs_set:Npn \leanrepourl {#1}
+    \cs_set:Npn \leanreponame {#2}
+    \cs_set:Npn \leanrev {#3}
+    \cs_set:Npn \leanrevshort {#4}
+    \cs_set:Npn \leanrevdate {#5}
+    \cs_set:Npn \leanversion {#6}
+    \cs_set:Npn \mathlibversion {#7}
+    \cs_set:Npn \mathlibrev {#8}
+  }
+\cs_generate_variant:Nn \__leansnippets_use_source:n { e }
+\cs_new_eq:NN \Lean@usesource \__leansnippets_use_source:e
+\NewDocumentCommand \leansource { m } { \__leansnippets_use_source:n {#1} }
+\msg_new:nnn { leansnippets } { unknown-source }
+  { Lean~source~`#1'~is~not~in~\leansnippetdir source.tex;~run~extract_snippets.py. }
+\ExplSyntaxOff
 
 % Links into the repository at the pinned commit, in GitHub's form; Codeberg and other
 % Forgejo or Gitea hosts need \LeanFileURL and \LeanCommitURL with /src/commit/ instead.

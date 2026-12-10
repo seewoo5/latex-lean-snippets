@@ -57,6 +57,32 @@ theorem two_eq : 2 = 1 + 1 := rfl
 end MyLib
 """
 
+# A second repository. The `--` comment at column 0 is inside the proof.
+PEANO = """\
+namespace Peano
+
+theorem succ_cancel (n m : ℕ) (h : n + 1 = m + 1) : n = m := by
+-- Lean ignores the indentation of comments.
+  omega
+-- A comment after the proof is not part of it.
+
+theorem square_mono : True := trivial
+
+end Peano
+"""
+
+SOURCES = """
+[sources.other]
+repository = "{url}"
+rev = "{rev}"
+
+[[snippet]]
+id = "cancel"
+source = "other"
+file = "Other/Peano.lean"
+decl = "succ_cancel"
+"""
+
 MANIFEST = """\
 {"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [
   {"name": "mathlib", "type": "git", "url": "https://github.com/leanprover-community/mathlib4",
@@ -295,6 +321,86 @@ class ExtractTest(unittest.TestCase):
         self.assertIn("\\LeanSourceInfo{https://example.com/owner/mylib}",
                       (repo / "paper/lean/generated/source.tex").read_text())
 
+    def test_several_sources(self) -> None:
+        repo, rev = self.e.repo({"lean-toolchain": "leanprover/lean4:v4.20.0\n", **lean_files()})
+        other, orev = self.e.repo({"lean-toolchain": "leanprover/lean4:v4.21.0\n",
+                                   "Other/Peano.lean": PEANO}, name="other")
+        # --update-rev asks the repository itself, so [sources.other] names a local path.
+        paper = self.paper("https://github.com/o/r", rev, extra=SOURCES.format(url=other, rev=orev))
+        repos = ("--repo", str(repo), "--repo", f"other={other}")
+        res = self.e.run(paper, *repos)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("cancel: [other] Other/Peano.lean:3-5", res.stdout)
+
+        # The comment at column 0 stays in the proof; the one after it is dropped.
+        self.assertIn("\\LeanSnippetSource[other]{Other/Peano.lean}{3}{5}", self.generated(paper, "cancel.tex"))
+        self.assertIn("\\LeanComment{-- Lean ignores the indentation of comments.}", self.body(paper, "cancel"))
+        self.assertIn(f"from {other} at {orev}", self.generated(paper, "cancel.tex"))
+        self.assertIn("\\LeanSnippetSource{MyLib/Basic.lean}{7}{8}", self.generated(paper, "square.tex"))
+        source = self.generated(paper, "source.tex")
+        self.assertIn("from 2 repositories", source)
+        self.assertIn(f"\\LeanSourceInfo{{https://github.com/o/r}}{{{rev}}}", source)
+        self.assertIn(f"\\LeanSourceInfo[other]{{{other}}}{{{orev}}}", source)
+        self.assertIn("{v4.21.0}{unknown}{master}", source)
+        decls = self.generated(paper, "declarations.tex")
+        self.assertIn("\\LeanDeclaration[other]{Peano.succ_cancel}{Other/Peano.lean}{3}", decls)
+        self.assertIn("\\LeanDeclaration[other]{square_mono}{Other/Peano.lean}{8}", decls)
+        self.assertIn("\\LeanDeclaration{square_mono}{MyLib/Basic.lean}{11}", decls)
+        self.assertEqual(self.e.run(paper, *repos, "--check").returncode, 0)
+
+        # --update-rev --source other moves only the rev of [sources.other].
+        self.e.write(other, {"Other/More.lean": "def more := 1\n"})
+        orev2 = self.e.commit(other)
+        res = self.e.run(paper, *repos, "--update-rev", "--source", "other")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(f"rev of [sources.other]: {orev[:7]} -> {orev2[:7]}", res.stdout)
+        toml = (paper / "lean" / "snippets.toml").read_text()
+        self.assertIn(f'rev = "{rev}"', toml)
+        self.assertIn(f'rev = "{orev2}"', toml)
+        self.assertNotIn(orev, toml)
+
+        res = self.e.run(paper, *repos, "--update-rev", "--source", "nope")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("no [sources.nope]", res.stderr)
+
+    def test_source_errors(self) -> None:
+        repo, rev = self.e.repo({"lean-toolchain": "leanprover/lean4:v4.20.0\n", **lean_files()})
+        paper = self.paper(str(repo), rev, extra=textwrap.dedent("""
+            [[snippet]]
+            id = "elsewhere"
+            source = "nope"
+            file = "MyLib/Basic.lean"
+            decl = "square"
+            """))
+        res = self.e.run(paper, "--repo", str(repo))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("snippet 'elsewhere': no [sources.nope]", res.stderr)
+
+        paper = self.paper(str(repo), rev, extra='\n[sources.typo]\nrepository = "x"\nrev = ""\nroot = []\n')
+        res = self.e.run(paper, "--repo", str(repo))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("unknown key(s) in [sources.typo]: root", res.stderr)
+
+    def test_set_rev(self) -> None:
+        text = textwrap.dedent("""\
+            [source]
+            repository = "a"
+            rev = "1"  # pinned
+
+            [[snippet]]
+            id = "x"
+
+            [ sources . other ]
+            repository = "b"
+            rev = "2"
+            """)
+        self.assertIn('rev = "3"  # pinned', es.set_rev(text, "3"))
+        updated = es.set_rev(text, "4", "sources.other")
+        self.assertIn('rev = "1"', updated)
+        self.assertIn('rev = "4"', updated)
+        with self.assertRaises(SystemExit):
+            es.set_rev(text, "5", "sources.missing")
+
     def test_web_url(self) -> None:
         for url in ["https://github.com/o/r", "https://github.com/o/r.git", "https://github.com/o/r/",
                     "git@github.com:o/r.git", "ssh://git@github.com/o/r", "ssh://git@github.com:22/o/r.git"]:
@@ -334,6 +440,61 @@ class LatexTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, re.findall(r"^!.*$", log, re.M))
         self.assertIn("Lean snippet `nonexistent' not found", log)
         self.assertNotIn("Lean declaration", log)  # every \leandecl was found
+
+    def test_several_sources_link_to_their_repositories(self) -> None:
+        e = Env()
+        self.addCleanup(e.cleanup)
+        repo, rev = e.repo({"lean-toolchain": "leanprover/lean4:v4.20.0\n", **lean_files()})
+        other, orev = e.repo({"Other/Peano.lean": PEANO}, name="other")
+        paper = e.tmp / "paper"
+        # [sources.third] is the same repository again: names in both are ambiguous.
+        third = '\n[sources.third]\nrepository = "https://github.com/o/third"\nrev = "{rev}"\n'
+        e.write(paper, {"lean/snippets.toml": SNIPPETS.format(url="https://github.com/o/r", rev=rev, prefix="")
+                        + SOURCES.format(url="https://github.com/o/other", rev=orev)
+                        + third.format(rev=orev),
+                        "doc.tex": textwrap.dedent(r"""
+            \documentclass{article}
+            \usepackage{leansnippets}
+            \usepackage{hyperref}
+            \begin{document}
+            \leansnippet{square}
+            \leansnippet{cancel}
+            \leansnippet{square,cancel}
+            \leandecl{square_mono}
+            {\leansource{other}\leandecl{Peano.square_mono} \leanfile{Other/Peano.lean} \leancommit}
+            \leandecl{two_eq} \leancommit
+            \leandecl{succ_cancel}
+            \leansource{missing}
+            \end{document}
+            """)})
+        res = e.run(paper, "--repo", str(repo), "--repo", f"other={other}", "--repo", f"third={other}")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        env = dict(e.env, TEXINPUTS=f"{ROOT}{os.pathsep}")
+        res = subprocess.run(["xelatex", "-no-pdf", "-interaction=nonstopmode", "-halt-on-error", "doc.tex"],
+                             cwd=paper, env=env, capture_output=True, text=True)
+        log = (paper / "doc.log").read_text(encoding="utf-8", errors="replace")
+        self.assertEqual(res.returncode, 0, re.findall(r"^!.*$", log, re.M))
+        log = re.sub(r"\s+(\(leansnippets\)\s+)?", " ", log)  # unwrap warnings
+        self.assertIn("Lean declaration `succ_cancel' is in several sources ([sources.other], "
+                      "[sources.third])", log)
+        self.assertIn("Lean source `missing' is not in", log)
+        self.assertEqual(log.count("Lean declaration"), 1)
+
+        # The link targets, in the order of the document.
+        xdv = (paper / "doc.xdv").read_bytes().decode("latin-1")
+        r = f"https://github.com/o/r/blob/{rev}/MyLib/Basic.lean"
+        o = f"https://github.com/o/other/blob/{orev}/Other/Peano.lean"
+        self.assertEqual(re.findall(r"/URI\s*\((.*?)\)", xdv), [
+            f"{r}#L7-L8",                                          # \leansnippet{square}
+            f"https://github.com/o/other/tree/{orev}", f"{o}#L3-L5",  # \leansnippet{cancel}
+            # \leansnippet{square,cancel}: mixing repositories, it names each one.
+            f"https://github.com/o/r/tree/{rev}", r, f"{r}#L7-L8",
+            f"https://github.com/o/other/tree/{orev}", o, f"{o}#L3-L5",
+            f"{r}#L11",                                            # \leandecl{square_mono}
+            f"{o}#L8", o, f"https://github.com/o/other/tree/{orev}",  # in \leansource{other}
+            f"https://github.com/o/r/blob/{rev}/My_Lib/Foo_Bar.lean#L3",  # \leandecl{two_eq}
+            f"https://github.com/o/r/tree/{rev}",                  # \leancommit: [source] again
+        ])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
-# Lean snippets shown in example.tex, from the public repository seewoo5/DifferentProofs.
+# Lean snippets shown in example.tex, from the public repositories seewoo5/DifferentProofs
+# and, as a second source, teorth/analysis.
 #
 # Every snippet is read from the commit pinned below, never from a working tree. After
 # editing this file, regenerate lean/generated/ from the document's directory with
@@ -6,7 +7,8 @@
 #   python3 ../extract_snippets.py
 #
 # and commit lean/generated/ with the document. `--update-rev` pins the current head of
-# the repository's default branch; it rewrites `rev` only if every snippet extracts.
+# the repository's default branch (`--update-rev --source analysis` for
+# [sources.analysis]); it rewrites `rev` only if every snippet extracts.
 
 [source]
 repository = "https://github.com/seewoo5/DifferentProofs"
@@ -20,12 +22,20 @@ rev = "677e9414ca0fee6f37f02e2bddf9d754038550f2"
 # challenge files repeat the main theorems' names, which would make them ambiguous.
 roots = ["DifferentProofs", "DifferentProofsForMathlib"]
 
+# More repositories, each in a table [sources.NAME] with the same keys as [source] and
+# its own `roots`. A snippet with `source = "NAME"` is read from that repository.
+[sources.analysis]
+repository = "https://github.com/teorth/analysis"
+rev = "554b68e71ada4b4af7d48e860179a67400fc4ec7"
+roots = ["Analysis/Section_2_1.lean"]
+
 # Display options for every snippet; a snippet's own keys win.
 # [defaults]
 # docstring = false
 
 # Each [[snippet]] has
 #   id                name used in \leansnippet{<id>}: letters, digits and hyphens
+#   source            NAME of [sources.NAME] (default: [source])
 #   file              path in the repository
 #   decl              declaration to show (full or unambiguous short name), or
 #   lines             [first, last]: file lines to show instead
@@ -68,3 +78,11 @@ id = "zagier"
 file = "DifferentProofs/SumOfTwoSquares/Zagier.lean"
 decl = "FermatSumOfTwoSquares_Zagier"
 omit = [["rw [mem_filter, mem_S] at hmem", "obtain ⟨⟨-, -, -, h⟩"]]
+
+# From teorth/analysis, Lean companion to Tao's Analysis I.
+
+[[snippet]]
+id = "analysis-six"
+source = "analysis"
+file = "Analysis/Section_2_1.lean"
+decl = "Nat.six_ne_two"
