@@ -11,8 +11,8 @@ jobs:
       matrix:
         python-version: ["3.11", "3.x"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m unittest discover tests -v
@@ -20,8 +20,8 @@ jobs:
   example:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: xu-cheng/latex-action@v3
+      - uses: actions/checkout@v7
+      - uses: xu-cheng/latex-action@v4
         with:
           root_file: example.tex
           working_directory: example
