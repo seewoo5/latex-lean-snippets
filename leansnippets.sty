@@ -1,0 +1,413 @@
+% leansnippets.sty -- Lean 4 code from a pinned commit of a Lean repository.
+% https://github.com/seewoo5/latex-lean-snippets
+% Copyright (c) 2026 Seewoo Lee. MIT License (SPDX-License-Identifier: MIT); the
+% license text is at the end of this file.
+%
+% Displayed snippets are produced by extract_snippets.py, which reads the Lean files
+% at the commit fixed in the document's lean/snippets.toml and writes pre-highlighted
+% code to lean/generated/. LaTeX therefore needs neither shell escape nor the Lean
+% repository, and the code is typeset in a font that has every Unicode character
+% Lean uses, so no character-substitution table is needed.
+%
+% Requires XeLaTeX (accepted by arXiv) or LuaLaTeX, and the JuliaMono font.
+%
+% User commands
+%   \leansnippet{id}          display snippet `id` from lean/snippets.toml,
+%                             followed by a link to its lines in the repository
+%   \leansnippet{id1,id2,...} several snippets in one code block, separated by a
+%                             blank line, with one source line listing their lines
+%   \lean{code}, \lean|code|  inline code, verbatim (not inside other arguments)
+%   \leanname{Name}           identifier in code font, breakable at . and _
+%   \leandecl[text]{Name}     declaration of the repository, linked to its line
+%   \mathlib[text]{Name}      Mathlib declaration, linked to the Mathlib docs
+%   \mathlibline[text]{path}{line}
+%                             line of a Mathlib file at the commit the Lean repository uses
+%   \leanfile[text]{path}     file or directory of the repository, linked
+%   \leanrepourl \leanrev \leanrevshort \leanrevdate \leanversion \mathlibversion
+%   \mathlibrev               Mathlib commit used by the pinned commit (lake-manifest.json)
+%   \leancommit               short commit hash linked to the repository tree
+% Settings
+%   \leansnippetdir           directory of generated files (lean/generated/);
+%                             redefine it in the preamble
+%   \leancodesize             font size of displayed code (\small)
+%   \LeanShowSourcefalse      omit the source line below snippets
+%   colors LeanBackground, LeanKeywordColor, ..., and the \LeanKeyword-style
+%   token commands below can be redefined after loading the package.
+%   \LeanFileURL, \LeanLinesURL, \LeanLineURL, \LeanCommitURL: links into the repository, in
+%   GitHub's form; redefine them for another host (see below).
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{leansnippets}[2026/12/10 v0.1.0 Lean snippets from a pinned commit of a Lean repository]
+
+\RequirePackage{iftex}
+\RequireTUTeX
+\RequirePackage{fontspec}
+\RequirePackage{xcolor}
+\RequirePackage{fvextra}
+
+% --- Font -------------------------------------------------------------------
+% JuliaMono (in TeX Live) covers Lean's Unicode: ℕ ℝ ⟨ ⟩ ↦ ∑ ₂ ⁻¹ ⦃ ⦄ ⁅ ⁆ ... .
+% It becomes the document's monospaced font, so \texttt, \url and Lean match.
+% Contextual alternates are disabled so that ASCII sequences such as `<;>`
+% are shown as typed.
+\defaultfontfeatures[JuliaMono]{%
+  Extension=.ttf,
+  UprightFont=*-Regular, BoldFont=*-Bold,
+  ItalicFont=*-RegularItalic, BoldItalicFont=*-BoldItalic,
+  Scale=MatchLowercase, RawFeature=-calt}
+\setmonofont{JuliaMono}
+
+% --- Colors and token styles --------------------------------------------------
+\definecolor{LeanBackground}{HTML}{F4F5F7}
+\definecolor{LeanKeywordColor}{HTML}{1F4A8A}
+\definecolor{LeanTacticColor}{HTML}{6A3D9A}
+\definecolor{LeanDeclNameColor}{HTML}{A0420D}
+\definecolor{LeanCommentColor}{HTML}{6B7079}
+\definecolor{LeanStringColor}{HTML}{2D6A30}
+\definecolor{LeanSourceColor}{HTML}{6B7079}
+
+% One command per token class written by the extractor.
+\newcommand\LeanKeyword[1]{{\color{LeanKeywordColor}\bfseries#1}}
+\newcommand\LeanSort[1]{{\color{LeanKeywordColor}#1}}
+\newcommand\LeanTactic[1]{{\color{LeanTacticColor}#1}}
+\newcommand\LeanDeclName[1]{{\color{LeanDeclNameColor}#1}}
+\newcommand\LeanComment[1]{{\color{LeanCommentColor}\itshape#1}}
+\newcommand\LeanDocComment[1]{{\color{LeanCommentColor}#1}}
+\newcommand\LeanString[1]{{\color{LeanStringColor}#1}}
+\newcommand\LeanAttribute[1]{{\color{LeanCommentColor}#1}}
+\newcommand\LeanNumber[1]{#1}
+\newcommand\LeanElision{{\color{LeanCommentColor}⋯}}
+% Characters that the extractor escapes inside commandchars=\\\{\}.
+\newcommand\LeanBS{\char"5C\relax}
+\newcommand\LeanLB{\char"7B\relax}
+\newcommand\LeanRB{\char"7D\relax}
+
+% --- Displayed snippets -------------------------------------------------------
+\newcommand\leansnippetdir{lean/generated/}
+\newcommand\leancodesize{\small}
+\newif\ifLeanShowSource \LeanShowSourcetrue
+
+% The environment used in generated snippet files, and the same settings for reading
+% a file, used to display several snippets as one block.
+\newcommand\Lean@defineverbatim[1]{%
+  \DefineVerbatimEnvironment{LeanVerbatim}{Verbatim}{#1}%
+  \CustomVerbatimCommand{\LeanVerbatimInput}{VerbatimInput}{#1}}
+\Lean@defineverbatim{%
+  commandchars=\\\{\},
+  fontsize=\leancodesize,
+  baselinestretch=1,
+  breaklines=true,
+  breaksymbolleft={\tiny\ensuremath{\hookrightarrow}},
+  bgcolor=LeanBackground,
+  bgcolorpadding=0.6em}
+
+% The path is kept as a string, so that characters such as `_` print as themselves.
+\def\Lean@file{}\def\Lean@first{}\def\Lean@last{}
+\newcommand\LeanSnippetSource[3]{%
+  \xdef\Lean@file{\detokenize{#1}}\gdef\Lean@first{#2}\gdef\Lean@last{#3}}
+
+% The source line: "path, lines a–b", linked to those lines at the pinned commit.
+\newcommand\LeanSourceFormat[3]{%
+  #1, \ifnum#2=#3\relax line~#2\else lines~#2–#3\fi}
+\newcommand\LeanSourceSep{0.3em}
+\newcommand\LeanSnippetEnd{%
+  \ifLeanShowSource
+    \par\nobreak\nointerlineskip\vskip\LeanSourceSep\relax
+    \hbox to\linewidth{\hfil\footnotesize
+      \Lean@href{\LeanLinesURL{\Lean@file}{\Lean@first}{\Lean@last}}%
+        {\color{LeanSourceColor}\ttfamily
+         \LeanSourceFormat{\Lean@file}{\Lean@first}{\Lean@last}}}%
+  \fi}
+
+% \@endparpenalty\@M forbids a page break between the code and its source line.
+\newcommand\Lean@snippetsingle[1]{%
+  \par\addvspace{\medskipamount}%
+  \IfFileExists{\leansnippetdir#1.tex}{%
+    \begingroup
+      \topsep\z@ \partopsep\z@ \parskip\z@ \@endparpenalty\@M
+      \input{\leansnippetdir#1.tex}%
+    \endgroup}{%
+    \PackageWarning{leansnippets}{Lean snippet `#1' not found in
+      \leansnippetdir; run extract_snippets.py}%
+    \noindent\fbox{\ttfamily missing Lean snippet: \detokenize{#1}}\par}%
+  \par\addvspace{\medskipamount}}
+
+% Several snippets in one block. Verbatim text cannot be spliced from several files
+% into one environment, so the code lines of each snippet (between \begin{LeanVerbatim}
+% and \end{LeanVerbatim} of its generated file) are copied into \jobname.lsn, with a
+% blank line between snippets, and that file is typeset with \LeanVerbatimInput.
+% The source line groups the parts' line ranges by file, each range linked.
+\ExplSyntaxOn
+\clist_new:N \l__leansnippets_ids_clist
+\seq_new:N \l__leansnippets_missing_seq
+\seq_new:N \l__leansnippets_sources_seq
+\seq_new:N \l__leansnippets_files_seq
+\seq_new:N \l__leansnippets_match_seq
+\str_new:N \l__leansnippets_line_str
+\tl_new:N \l__leansnippets_prevfile_tl
+\bool_new:N \l__leansnippets_body_bool
+\bool_new:N \l__leansnippets_first_bool
+\ior_new:N \g__leansnippets_ior
+\iow_new:N \g__leansnippets_iow
+\str_const:Ne \c__leansnippets_begin_str
+  { \c_backslash_str begin \c_left_brace_str LeanVerbatim \c_right_brace_str }
+\str_const:Ne \c__leansnippets_end_str
+  { \c_backslash_str end \c_left_brace_str LeanVerbatim \c_right_brace_str }
+\str_const:Ne \c__leansnippets_merged_str { \c_sys_jobname_str .lsn }
+\regex_const:Nn \c__leansnippets_source_regex
+  { \A \\LeanSnippetSource \{ ([^\}]*) \} \{ (\d+) \} \{ (\d+) \} }
+
+\NewDocumentCommand \leansnippet { m }
+  {
+    \clist_set:Nn \l__leansnippets_ids_clist {#1}
+    \int_compare:nNnTF { \clist_count:N \l__leansnippets_ids_clist } = { 1 }
+      { \exp_args:Ne \Lean@snippetsingle { \clist_item:Nn \l__leansnippets_ids_clist { 1 } } }
+      { \__leansnippets_combined: }
+  }
+
+\cs_new_protected:Npn \__leansnippets_combined:
+  {
+    \par \addvspace { \medskipamount }
+    \seq_clear:N \l__leansnippets_missing_seq
+    \clist_map_inline:Nn \l__leansnippets_ids_clist
+      {
+        \file_if_exist:nF { \leansnippetdir ##1 .tex }
+          { \seq_put_right:Nn \l__leansnippets_missing_seq {##1} }
+      }
+    \seq_if_empty:NTF \l__leansnippets_missing_seq
+      {
+        \seq_clear:N \l__leansnippets_sources_seq
+        \seq_clear:N \l__leansnippets_files_seq
+        \iow_open:Nn \g__leansnippets_iow { \c__leansnippets_merged_str }
+        \bool_set_true:N \l__leansnippets_first_bool
+        \clist_map_inline:Nn \l__leansnippets_ids_clist
+          {
+            \bool_if:NF \l__leansnippets_first_bool { \iow_now:Nn \g__leansnippets_iow { } }
+            \bool_set_false:N \l__leansnippets_first_bool
+            \__leansnippets_copy_part:n {##1}
+          }
+        \iow_close:N \g__leansnippets_iow
+        \group_begin:
+          \skip_zero:N \topsep
+          \skip_zero:N \partopsep
+          \skip_zero:N \parskip
+          \int_set:Nn \@endparpenalty { 10000 }
+          \LeanVerbatimInput { \c__leansnippets_merged_str }
+          \legacy_if:nT { LeanShowSource } { \__leansnippets_sources_line: }
+        \group_end:
+      }
+      {
+        \seq_map_inline:Nn \l__leansnippets_missing_seq
+          { \msg_warning:nnn { leansnippets } { missing-snippet } {##1} }
+        \noindent \fbox
+          {
+            \ttfamily missing~Lean~snippet(s):~
+            \seq_use:Nn \l__leansnippets_missing_seq { ,~ }
+          }
+        \par
+      }
+    \par \addvspace { \medskipamount }
+  }
+\msg_new:nnn { leansnippets } { missing-snippet }
+  { Lean~snippet~`#1'~not~found~in~\leansnippetdir;~run~extract_snippets.py. }
+
+% Copy the code lines of one generated snippet file, and record its source.
+\cs_new_protected:Npn \__leansnippets_copy_part:n #1
+  {
+    \ior_open:Nn \g__leansnippets_ior { \leansnippetdir #1 .tex }
+    \bool_set_false:N \l__leansnippets_body_bool
+    \ior_str_map_inline:Nn \g__leansnippets_ior
+      {
+        \str_set:Nn \l__leansnippets_line_str {##1}
+        \bool_if:NTF \l__leansnippets_body_bool
+          {
+            \str_if_eq:NNTF \l__leansnippets_line_str \c__leansnippets_end_str
+              { \bool_set_false:N \l__leansnippets_body_bool }
+              { \iow_now:Nn \g__leansnippets_iow {##1} }
+          }
+          {
+            \str_if_eq:NNT \l__leansnippets_line_str \c__leansnippets_begin_str
+              { \bool_set_true:N \l__leansnippets_body_bool }
+            \regex_extract_once:NnNT \c__leansnippets_source_regex {##1}
+              \l__leansnippets_match_seq
+              {
+                \seq_put_right:Ne \l__leansnippets_files_seq
+                  { \seq_item:Nn \l__leansnippets_match_seq { 2 } }
+                \seq_put_right:Ne \l__leansnippets_sources_seq
+                  {
+                    { \seq_item:Nn \l__leansnippets_match_seq { 2 } }
+                    { \seq_item:Nn \l__leansnippets_match_seq { 3 } }
+                    { \seq_item:Nn \l__leansnippets_match_seq { 4 } }
+                  }
+              }
+          }
+      }
+    \ior_close:N \g__leansnippets_ior
+  }
+
+% "path, lines a–b, c–d; other path, line e", ranges linked to their lines.
+\cs_new_protected:Npn \__leansnippets_sources_line:
+  {
+    \par \nobreak \nointerlineskip \vskip \LeanSourceSep \relax
+    \group_begin:
+      \raggedleft \footnotesize \color { LeanSourceColor } \ttfamily
+      \leavevmode
+      \tl_clear:N \l__leansnippets_prevfile_tl
+      \int_step_inline:nn { \seq_count:N \l__leansnippets_sources_seq }
+        {
+          \exp_last_unbraced:Ne \__leansnippets_source_item:nnnn
+            { {##1} \seq_item:Nn \l__leansnippets_sources_seq {##1} }
+        }
+      \par
+    \group_end:
+  }
+\cs_new_protected:Npn \__leansnippets_source_item:nnnn #1#2#3#4
+  {
+    \tl_if_eq:NnTF \l__leansnippets_prevfile_tl {#2}
+      { ,~ }
+      {
+        \int_compare:nNnT {#1} > { 1 } { ;~ }
+        \Lean@href { \LeanFileURL {#2} }
+          { \color { LeanSourceColor } \__leansnippets_name:n {#2} }
+        ,~
+        % "lines" when this file has several ranges here, or this range several lines.
+        \bool_lazy_or:nnTF
+          { \str_if_eq_p:ee { \seq_item:Nn \l__leansnippets_files_seq { #1 + 1 } } {#2} }
+          { ! \int_compare_p:nNn {#3} = {#4} }
+          { lines } { line }
+        \nobreakspace
+        \tl_set:Nn \l__leansnippets_prevfile_tl {#2}
+      }
+    \Lean@href { \LeanLinesURL {#2} {#3} {#4} }
+      { \color { LeanSourceColor } \int_compare:nNnTF {#3} = {#4} {#3} { #3–#4 } }
+  }
+\ExplSyntaxOff
+
+% --- Inline code and links ----------------------------------------------------
+\NewDocumentCommand\lean{v}{\texttt{#1}}
+
+% Base URLs are defined here, outside \ExplSyntaxOn, where `:` would be a letter and
+% hyperref would not recognize `https:` as a URL scheme.
+\newcommand\Lean@mathlibdocsurl{https://leanprover-community.github.io/mathlib4_docs/find/?pattern=}
+\newcommand\Lean@mathlibgithuburl{https://github.com/leanprover-community/mathlib4/blob/}
+
+\ExplSyntaxOn
+\cs_new_protected:Npn \__leansnippets_name:n #1
+  {
+    \group_begin:
+      \ttfamily
+      \str_map_inline:nn {#1}
+        {
+          ##1
+          \str_if_eq:nnT {##1} {.} { \allowbreak }
+          \str_if_eq:nnT {##1} {_} { \allowbreak }
+          \str_if_eq:nnT {##1} {/} { \allowbreak }
+        }
+    \group_end:
+  }
+\NewDocumentCommand \leanname { m } { \__leansnippets_name:n {#1} }
+
+% \LeanDeclaration{name}{file}{line}, written to declarations.tex by the extractor.
+\NewDocumentCommand \LeanDeclaration { m m m }
+  { \tl_gset:cn { g__leansnippets_decl_ \tl_to_str:n {#1} _tl } { {#2} {#3} } }
+\cs_new_protected:Npn \__leansnippets_decl_href:nnn #1 #2 #3
+  { \Lean@href { \LeanLineURL {#1} {#2} } {#3} }
+\cs_generate_variant:Nn \__leansnippets_decl_href:nnn { e }
+\NewDocumentCommand \leandecl { o m }
+  {
+    \tl_if_exist:cTF { g__leansnippets_decl_ \tl_to_str:n {#2} _tl }
+      {
+        \exp_last_unbraced:Nv \__leansnippets_decl_href:nnn
+          { g__leansnippets_decl_ \tl_to_str:n {#2} _tl }
+          { \IfValueTF {#1} {#1} { \__leansnippets_name:n {#2} } }
+      }
+      {
+        \msg_warning:nnn { leansnippets } { unknown-decl } {#2}
+        \IfValueTF {#1} {#1} { \__leansnippets_name:n {#2} } \textbf{?}
+      }
+  }
+\msg_new:nnn { leansnippets } { unknown-decl }
+  { Lean~declaration~`#1'~is~not~in~\leansnippetdir declarations.tex. }
+
+% Names such as `normalizedDerivOfComplex_E₂` are percent-encoded (UTF-8) in the URL.
+\str_new:N \l__leansnippets_url_str
+\NewDocumentCommand \mathlib { o m }
+  {
+    \str_set_convert:Nnnn \l__leansnippets_url_str {#2} { } { utf8/url }
+    \Lean@href
+      { \Lean@mathlibdocsurl \l__leansnippets_url_str \#doc }
+      { \IfValueTF {#1} {#1} { \__leansnippets_name:n {#2} } }
+  }
+% A line of a Mathlib file at \mathlibrev, e.g. where a proof uses a given lemma.
+\NewDocumentCommand \mathlibline { o m m }
+  {
+    \Lean@href
+      { \Lean@mathlibgithuburl \mathlibrev/\tl_to_str:n {#2}\#L#3 }
+      { \IfValueTF {#1} {#1} { \__leansnippets_name:n {#2} ,~line\nobreakspace #3 } }
+  }
+\NewDocumentCommand \leanfile { o m }
+  {
+    \Lean@href { \LeanFileURL { \tl_to_str:n {#2} } }
+      { \IfValueTF {#1} {#1} { \__leansnippets_name:n {#2} } }
+  }
+\ExplSyntaxOff
+
+% --- Repository information -----------------------------------------------------
+% \LeanSourceInfo{repository}{commit}{short commit}{commit date}{Lean}{Mathlib}{Mathlib commit},
+% written to source.tex by the extractor.
+\newcommand\leanrepourl{??}
+\newcommand\leanrev{??}
+\newcommand\leanrevshort{??}
+\newcommand\leanrevdate{??}
+\newcommand\leanversion{??}
+\newcommand\mathlibversion{??}
+\newcommand\mathlibrev{master}
+\newcommand\LeanSourceInfo[7]{%
+  \renewcommand\leanrepourl{#1}\renewcommand\leanrev{#2}%
+  \renewcommand\leanrevshort{#3}\renewcommand\leanrevdate{#4}%
+  \renewcommand\leanversion{#5}\renewcommand\mathlibversion{#6}%
+  \renewcommand\mathlibrev{#7}}
+\newcommand\leancommit{\Lean@href{\LeanCommitURL}{\texttt{\leanrevshort}}}
+
+% Links into the repository at the pinned commit, in GitHub's form; Codeberg and other
+% Forgejo or Gitea hosts need \LeanFileURL and \LeanCommitURL with /src/commit/ instead.
+% For another host, redefine them after loading the package; for GitLab,
+%   \renewcommand\LeanFileURL[1]{\leanrepourl/-/blob/\leanrev/#1}
+%   \renewcommand\LeanLinesURL[3]{\LeanFileURL{#1}\#L#2-#3}
+%   \renewcommand\LeanCommitURL{\leanrepourl/-/tree/\leanrev}
+\newcommand\LeanFileURL[1]{\leanrepourl/blob/\leanrev/#1}
+\newcommand\LeanLinesURL[3]{\LeanFileURL{#1}\#L#2-L#3}
+\newcommand\LeanLineURL[2]{\LeanFileURL{#1}\#L#2}
+\newcommand\LeanCommitURL{\leanrepourl/tree/\leanrev}
+
+% Links work with or without hyperref.
+\newcommand\Lean@href[2]{\ifdefined\href\href{#1}{#2}\else#2\fi}
+
+\AtBeginDocument{%
+  \InputIfFileExists{\leansnippetdir source.tex}{}{%
+    \PackageWarningNoLine{leansnippets}{\leansnippetdir source.tex not found;
+      run extract_snippets.py}}%
+  \InputIfFileExists{\leansnippetdir declarations.tex}{}{}}
+
+\endinput
+
+MIT License
+
+Copyright (c) 2026 Seewoo Lee
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

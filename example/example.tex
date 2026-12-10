@@ -1,0 +1,55 @@
+% !TeX program = xelatex
+% An example of leansnippets. Build it with `latexmk` in this directory: latexmkrc
+% selects XeLaTeX and finds ../leansnippets.sty. The Lean code comes from
+% lean/generated/, which `python3 ../extract_snippets.py` writes from lean/snippets.toml.
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{leansnippets}
+\usepackage{hyperref}
+\hypersetup{colorlinks, allcolors=blue!55!black}
+
+\title{\texttt{leansnippets}: an example}
+\author{}
+\date{Lean code from commit \leancommit\ of \href{\leanrepourl}{\texttt{seewoo5/DifferentProofs}}
+  (\leanrevdate), Lean \leanversion, Mathlib \mathlibversion}
+
+\begin{document}
+\maketitle
+
+\section*{Displayed code}
+
+Each snippet is listed once in \texttt{lean/snippets.toml} and displayed with
+\verb|\leansnippet{<id>}|, followed by a link to its lines at the pinned commit. The
+definition \leandecl{InfinitudeOfPrimes}:
+
+\leansnippet{primes-def}
+
+\noindent Euclid's proof, \leandecl{InfinitudeOfPrimes_Euclid}, in full:
+
+\leansnippet{euclid}
+
+\noindent With \texttt{proof = false}, only the statement is shown:
+
+\leansnippet{zagier-fixed}
+
+\noindent With \texttt{omit}, a run of lines becomes \lean|⋯|, while the link still
+covers the whole declaration:
+
+\leansnippet{zagier}
+
+\noindent Several snippets can share one block, here
+\verb|\leansnippet{zagier-set,zagier-invol}|:
+
+\leansnippet{zagier-set,zagier-invol}
+
+\section*{Inline code and links}
+
+Inline code is written \verb+\lean|...|+, as in \lean|∀ n : ℕ, ∃ p, p.Prime ∧ p > n|.
+Declarations of the repository link to their line, by full or unambiguous short name,
+as in \leandecl{InfinitudeOfPrimes_Euclid'}, or with other text, as in
+\leandecl[Zagier's involution]{SumOfTwoSquares.Zagier.invol}. Files and directories link
+to the repository, as in \leanfile{DifferentProofs/SumOfTwoSquares/}, and Mathlib
+declarations to the Mathlib documentation, as in \mathlib{Nat.exists_prime_and_dvd}.
+Long names break at dots and underscores: \leanname{Nat.Prime.dvd_factorial}.
+
+\end{document}

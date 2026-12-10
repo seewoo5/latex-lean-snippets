@@ -1,0 +1,70 @@
+# Lean snippets shown in example.tex, from the public repository seewoo5/DifferentProofs.
+#
+# Every snippet is read from the commit pinned below, never from a working tree. After
+# editing this file, regenerate lean/generated/ from the document's directory with
+#
+#   python3 ../extract_snippets.py
+#
+# and commit lean/generated/ with the document. `--update-rev` pins the current head of
+# the repository's default branch; it rewrites `rev` only if every snippet extracts.
+
+[source]
+repository = "https://github.com/seewoo5/DifferentProofs"
+# Full SHA of a commit that is pushed, so that the links resolve. Leave it empty
+# (rev = "") and run with --update-rev to pin the head of the default branch.
+rev = "677e9414ca0fee6f37f02e2bddf9d754038550f2"
+# project_dir = "lean"  # if the Lake project is not at the root of the repository
+
+[declarations]
+# Directories indexed for \leandecl (default: every .lean file of the project). The
+# challenge files repeat the main theorems' names, which would make them ambiguous.
+roots = ["DifferentProofs", "DifferentProofsForMathlib"]
+
+# Display options for every snippet; a snippet's own keys win.
+# [defaults]
+# docstring = false
+
+# Each [[snippet]] has
+#   id                name used in \leansnippet{<id>}: letters, digits and hyphens
+#   file              path in the repository
+#   decl              declaration to show (full or unambiguous short name), or
+#   lines             [first, last]: file lines to show instead
+#   proof             false: show the statement only, ending in `:= by ⋯`
+#   docstring         false: drop the doc comment above the declaration
+#   field_docstrings  false: drop the other doc comments, such as those of fields
+#   hide_attributes   attributes to hide, such as ["simp"]
+#   omit              [["from", "to"], ...]: each run of displayed lines, from the one
+#                     starting with "from" through the next one starting with "to",
+#                     becomes one `⋯` line
+
+[[snippet]]
+id = "primes-def"
+file = "DifferentProofs/InfinitudeOfPrimes/Defs.lean"
+decl = "InfinitudeOfPrimes"
+
+[[snippet]]
+id = "euclid"
+file = "DifferentProofs/InfinitudeOfPrimes/Euclid.lean"
+decl = "InfinitudeOfPrimes_Euclid"
+
+[[snippet]]
+id = "zagier-set"
+file = "DifferentProofs/SumOfTwoSquares/Zagier.lean"
+decl = "SumOfTwoSquares.Zagier.S"
+
+[[snippet]]
+id = "zagier-invol"
+file = "DifferentProofs/SumOfTwoSquares/Zagier.lean"
+decl = "SumOfTwoSquares.Zagier.invol"
+
+[[snippet]]
+id = "zagier-fixed"
+file = "DifferentProofs/SumOfTwoSquares/Zagier.lean"
+decl = "invol_fixed"
+proof = false
+
+[[snippet]]
+id = "zagier"
+file = "DifferentProofs/SumOfTwoSquares/Zagier.lean"
+decl = "FermatSumOfTwoSquares_Zagier"
+omit = [["rw [mem_filter, mem_S] at hmem", "obtain ⟨⟨-, -, -, h⟩"]]
